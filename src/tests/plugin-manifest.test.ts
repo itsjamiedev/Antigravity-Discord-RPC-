@@ -91,7 +91,7 @@ describe('Plugin Manifests', () => {
     expect(config.mcpServers).toBeDefined();
     expect(config.mcpServers?.['antigravity-presence']).toEqual({
       command: 'node',
-      args: ['dist/mcp-server.cjs'],
+      args: ['${PLUGIN_ROOT}/dist/mcp-server.cjs'],
     });
   });
 });
