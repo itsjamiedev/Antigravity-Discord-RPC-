@@ -53,13 +53,15 @@ describe('Plugin Manifests', () => {
     const pluginHooks = hooksConfig['antigravity-presence'] as Record<string, unknown>;
     expect(pluginHooks).toBeDefined();
 
-    const expectedCmd = 'node "${PLUGIN_DIR}/dist/hook-forwarder.cjs"';
     const simpleEvents = ['SessionStart', 'PreInvocation', 'PostInvocation', 'Stop'];
     for (const eventName of simpleEvents) {
       const entries = pluginHooks[eventName] as Array<{ type: string; command: string }>;
       expect(Array.isArray(entries)).toBe(true);
       expect(entries.length).toBeGreaterThan(0);
-      expect(entries[0]).toMatchObject({ type: 'command', command: expectedCmd });
+      expect(entries[0]).toMatchObject({
+        type: 'command',
+        command: `node dist/hook-forwarder.cjs ${eventName}`,
+      });
     }
 
     const toolEvents = ['PreToolUse', 'PostToolUse'];
@@ -71,7 +73,10 @@ describe('Plugin Manifests', () => {
       expect(Array.isArray(entries)).toBe(true);
       expect(entries.length).toBeGreaterThan(0);
       expect(entries[0]?.matcher).toBe('*');
-      expect(entries[0]?.hooks?.[0]).toMatchObject({ type: 'command', command: expectedCmd });
+      expect(entries[0]?.hooks?.[0]).toMatchObject({
+        type: 'command',
+        command: `node dist/hook-forwarder.cjs ${eventName}`,
+      });
     }
   });
 

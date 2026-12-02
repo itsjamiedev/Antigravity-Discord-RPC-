@@ -172,7 +172,7 @@ export function triggerDaemonRespawn(): boolean {
 const isMain = typeof require !== 'undefined' && require.main === module;
 
 if (isMain) {
-  const eventName = process.argv[2] ?? 'Unknown';
+  let eventName = process.argv[2] ?? 'Unknown';
   let hasExited = false;
 
   const safeExit = (): never => {
@@ -222,6 +222,18 @@ if (isMain) {
           resolve();
         });
       });
+
+      if (!isValidHookEvent(eventName) && rawInput.trim().length > 0) {
+        try {
+          const parsedEvent = JSON.parse(rawInput) as { hook_event_name?: unknown; event?: unknown };
+          const candidate = parsedEvent.hook_event_name ?? parsedEvent.event;
+          if (isValidHookEvent(candidate)) {
+            eventName = candidate;
+          }
+        } catch {
+          // Ignore malformed stdin JSON
+        }
+      }
 
       const sanitized = sanitizeHookPayload(eventName, rawInput);
       if (sanitized !== null) {
