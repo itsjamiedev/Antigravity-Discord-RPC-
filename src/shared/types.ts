@@ -256,6 +256,7 @@ export interface TrackerSnapshot {
   tokenBreakdown?: TokenBreakdown;
   contextWindow?: ContextWindowMetrics;
   skillStats?: SkillUsageStat[];
+  skillTokenShares?: SkillTokenShare[];
   toolAndFileStats?: ToolAndFileStats;
   dailyFocus?: DailyFocusStats;
 }
@@ -363,4 +364,54 @@ export interface UpdateStatusReport {
   downloadProgressPct: number;
   lastError: string | null;
   assets: ReleaseAssetInfo[];
+}
+
+export interface SkillTokenShare {
+  skillName: string;
+  tokens: TokenUsageRecord;
+  percentageOfTotal: number;
+  invocations: number;
+  avgTokensPerRun: number;
+  lastUsedAt: string;
+}
+
+export interface HealthStatus {
+  status: 'ok' | 'degraded' | 'down';
+  daemon: {
+    running: boolean;
+    pid: number;
+    uptimeSeconds: number;
+    port: number;
+    version: string;
+  };
+  discord: {
+    connected: boolean;
+    state: string;
+    lastError: string | null;
+  };
+  storage: {
+    sqliteOk: boolean;
+    tokenStoreOk: boolean;
+    spooledEvents: number;
+  };
+  recentCrashCount: number;
+  checkedAt: string;
+}
+
+export interface CrashReport {
+  source: 'hook-forwarder' | 'mcp-server' | 'daemon' | 'extension' | 'mcp-app';
+  errorName: string;
+  errorCode?: string | null;
+  message: string;
+  event?: HookEventType | null;
+  timestamp: string;
+  platform?: string;
+  nodeVersion?: string;
+}
+
+export type McpAppActionType = 'pause_session' | 'resume_session' | 'reconnect_rpc';
+
+export interface McpAppAction {
+  action: McpAppActionType;
+  requestedAt?: string;
 }

@@ -6,9 +6,66 @@ import type {
   DailyUsage,
   ModelStats,
   PersistentTokenStoreData,
+  SkillTokenShare,
+  SkillUsageStat,
   TokenBreakdown,
   TokenUsageRecord,
 } from '../shared/types.js';
+
+/**
+ * Computes per-skill token shares sorted descending by total tokens.
+ * Guards against zero-token and zero-invocation edge cases.
+ */
+export function computeSkillTokenShares(
+  skills: readonly SkillUsageStat[],
+  totalTokensOverride?: number
+): SkillTokenShare[] {
+  if (!skills || skills.length === 0) {
+    return [];
+  }
+
+  const computedTotal = skills.reduce((sum, s) => sum + (s.tokens?.totalTokens ?? 0), 0);
+  const denominator =
+    typeof totalTokensOverride === 'number' && totalTokensOverride > 0
+      ? totalTokensOverride
+      : computedTotal;
+
+  const shares: SkillTokenShare[] = skills.map((s) => {
+    const total = s.tokens?.totalTokens ?? 0;
+    const invocations = Math.max(0, s.invocationCount ?? 0);
+    const percentageOfTotal =
+      denominator > 0 ? Math.round((total / denominator) * 10000) / 100 : 0;
+    const avgTokensPerRun = invocations > 0 ? Math.round(total / invocations) : 0;
+
+    return {
+      skillName: s.skillName,
+      tokens: {
+        inputTokens: s.tokens?.inputTokens ?? 0,
+        cacheReadTokens: s.tokens?.cacheReadTokens ?? 0,
+        outputTokens: s.tokens?.outputTokens ?? 0,
+        totalTokens: total,
+        estimated: Boolean(s.tokens?.estimated),
+        source: s.tokens?.source ?? (total > 0 ? 'transcript_exact' : 'unavailable'),
+      },
+      percentageOfTotal,
+      invocations,
+      avgTokensPerRun,
+      lastUsedAt: s.lastUsedAt,
+    };
+  });
+
+  shares.sort((a, b) => {
+    if (b.tokens.totalTokens !== a.tokens.totalTokens) {
+      return b.tokens.totalTokens - a.tokens.totalTokens;
+    }
+    if (b.invocations !== a.invocations) {
+      return b.invocations - a.invocations;
+    }
+    return a.skillName.localeCompare(b.skillName);
+  });
+
+  return shares;
+}
 
 export function getDefaultTokenStorePath(): string {
   return path.join(os.homedir(), '.gemini', 'antigravity', 'presence-tokens.json');
@@ -19,6 +76,7 @@ export class TokenStore {
   private cumulativeTokensByModel: Map<string, TokenUsageRecord> = new Map();
   private cumulativeDailyUsage: Map<string, DailyUsage> = new Map();
   private cumulativeHourlyTokens: Map<string, TokenUsageRecord> = new Map();
+  private cumulativeSkillUsage: Map<string, SkillUsageStat> = new Map();
   private conversationWatermarks: Map<
     string,
     {
@@ -612,6 +670,62 @@ export class TokenStore {
       yearly,
       overall: effectiveOverall,
     };
+  }
+
+  public recordSkillUsage(
+    skillName: string,
+    tokens: TokenUsageRecord,
+    invocations: number = 1,
+    lastUsedAt: string = new Date().toISOString()
+  ): void {
+    const cleanName = skillName.trim();
+    if (!cleanName) return;
+
+    const existing = this.cumulativeSkillUsage.get(cleanName);
+    if (existing) {
+      existing.invocationCount += Math.max(0, invocations);
+      existing.tokens.inputTokens += Math.max(0, tokens.inputTokens);
+      existing.tokens.cacheReadTokens += Math.max(0, tokens.cacheReadTokens);
+      existing.tokens.outputTokens += Math.max(0, tokens.outputTokens);
+      existing.tokens.totalTokens =
+        existing.tokens.inputTokens +
+        existing.tokens.cacheReadTokens +
+        existing.tokens.outputTokens;
+      if (lastUsedAt > existing.lastUsedAt) {
+        existing.lastUsedAt = lastUsedAt;
+      }
+      if (existing.tokens.totalTokens > 0) {
+        existing.tokens.source = 'transcript_exact';
+      }
+    } else {
+      const inputTokens = Math.max(0, tokens.inputTokens);
+      const cacheReadTokens = Math.max(0, tokens.cacheReadTokens);
+      const outputTokens = Math.max(0, tokens.outputTokens);
+      const totalTokens = inputTokens + cacheReadTokens + outputTokens;
+      this.cumulativeSkillUsage.set(cleanName, {
+        skillName: cleanName,
+        invocationCount: Math.max(0, invocations),
+        lastUsedAt,
+        tokens: {
+          inputTokens,
+          cacheReadTokens,
+          outputTokens,
+          totalTokens,
+          estimated: Boolean(tokens.estimated),
+          source: totalTokens > 0 ? 'transcript_exact' : 'unavailable',
+        },
+      });
+    }
+  }
+
+  public getSkillStats(): SkillUsageStat[] {
+    return Array.from(this.cumulativeSkillUsage.values())
+      .map((s) => ({ ...s, tokens: { ...s.tokens } }))
+      .sort((a, b) => b.tokens.totalTokens - a.tokens.totalTokens);
+  }
+
+  public getSkillTokenShares(totalTokensOverride?: number): SkillTokenShare[] {
+    return computeSkillTokenShares(this.getSkillStats(), totalTokensOverride);
   }
 
   public getConversationWatermark(conversationId: string) {

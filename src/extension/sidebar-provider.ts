@@ -12,38 +12,17 @@ import path from 'node:path';
 import type * as vscode from 'vscode';
 import type { TrackerSnapshot, ModelStats, TokenUsageRecord, Agent, TimeBreakdown } from '../shared/types.js';
 import { getGroundTruthConversationStatuses } from './agent-watcher.js';
-import { formatLifetimeHours, formatModelDisplayName } from '../discord/presence-manager.js';
+import { formatModelDisplayName } from '../discord/presence-manager.js';
 import { getMascotCss, getMascotSfxJs, getMascotSvgHtml } from '../shared/mascot-rig.js';
-import { getSidebarThemeCss, getSidebarHeroHtml } from './sidebar-hero.js';
-import { getSidebarTimelineAndTokensHtml } from './sidebar-timeline.js';
-import { getSidebarProfileAndTabsHtml } from './sidebar-profile.js';
+import {
+  formatCompactNumber,
+  formatDuration,
+  formatNumber,
+  getSidebarThemeCss,
+  renderSidebarShellHtml,
+} from '../shared/sidebar-ui.js';
 
-export function formatNumber(n: number): string {
-  if (typeof n !== 'number' || !Number.isFinite(n)) return '0';
-  return n.toLocaleString('en-US');
-}
-
-export function formatCompactNumber(n: number): string {
-  if (typeof n !== 'number' || !Number.isFinite(n) || n === 0) return '0';
-  if (n >= 1_000_000_000) {
-    return (n / 1_000_000_000).toFixed(n >= 10_000_000_000 ? 1 : 2) + 'B';
-  }
-  if (n >= 1_000_000) {
-    return (n / 1_000_000).toFixed(n >= 100_000_000 ? 0 : 1) + 'M';
-  }
-  if (n >= 1_000) {
-    return (n / 1_000).toFixed(1) + 'K';
-  }
-  return String(Math.round(n));
-}
-
-export function formatDuration(elapsedSec: number): string {
-  const hrs = Math.floor(elapsedSec / 3600);
-  const mins = Math.floor((elapsedSec % 3600) / 60);
-  const secs = elapsedSec % 60;
-  const pad = (v: number) => (v < 10 ? '0' + v : String(v));
-  return `${pad(hrs)}:${pad(mins)}:${pad(secs)}`;
-}
+export { formatCompactNumber, formatDuration, formatNumber };
 
 export function loadDiskFallbackSnapshot(): TrackerSnapshot | null {
   try {
@@ -280,75 +259,16 @@ export function getSidebarHtml(snapshot?: TrackerSnapshot | null): string {
         : (diskFallback?.modelStats ?? []),
   };
 
-  const tokens = effective.session.tokens;
-  const totalTokens = tokens?.totalTokens ?? 0;
-  const cacheTokens = tokens?.cacheReadTokens ?? 0;
-  const inTokens = tokens?.inputTokens ?? 0;
-  const outTokens = tokens?.outputTokens ?? 0;
-
-  const sessionTokRecord =
-    effective.session?.sessionTokens ??
-    snapshot?.sessionTokens ??
-    diskFallback?.sessionTokens;
-  const sessionTokens = sessionTokRecord?.totalTokens ?? 0;
-
-  const cacheRatio =
-    inTokens + cacheTokens > 0 ? Math.round((cacheTokens / (inTokens + cacheTokens)) * 100) : 0;
-
-  const inRatio = totalTokens > 0 ? Math.max(1, Math.round((inTokens / totalTokens) * 100)) : 0;
-  const outRatio = totalTokens > 0 ? Math.max(1, Math.round((outTokens / totalTokens) * 100)) : 0;
-  const cacheBarRatio = totalTokens > 0 ? Math.max(0, 100 - inRatio - outRatio) : 0;
-
-  const models = effective.modelStats ?? [];
-  const activeAgents = effective.activeAgents ?? [];
-  const isAgentActive = activeAgents.length > 0;
-  const activeAgent = activeAgents[0];
-
   const startedAt = effective.session.startedAt ?? new Date().toISOString();
-  const elapsedSec = Math.max(0, Math.floor((Date.now() - new Date(startedAt).getTime()) / 1000));
-  const timeFormatted = formatDuration(elapsedSec);
-  const tb =
-    snapshot?.timeBreakdown ??
-    snapshot?.session?.timeBreakdown ??
-    diskFallback?.timeBreakdown ??
-    diskFallback?.session?.timeBreakdown;
-  const lifetimeActiveSecs =
-    tb?.overall ??
-    snapshot?.session?.lifetimeActiveSeconds ??
-    diskFallback?.session?.lifetimeActiveSeconds ??
-    0;
-  const last24hSecs = tb?.last24h ?? Math.min(elapsedSec, lifetimeActiveSecs || elapsedSec);
-  const lifetimeHoursFormatted = formatLifetimeHours(lifetimeActiveSecs);
-  const last24hHoursFormatted = formatLifetimeHours(last24hSecs);
-
-  const sideMascotState = isAgentActive
+  const activeAgents = effective.activeAgents ?? [];
+  const activeAgent = activeAgents[0];
+  const sideMascotState = activeAgents.length > 0
     ? activeAgent?.status === 'running_tool'
       ? 'working'
       : 'thinking'
     : 'idle';
-  const sideMascotSvg = getMascotSvgHtml('side', 60, sideMascotState);
-  const sideMascotCss = getMascotCss();
+  const sideMascotSvg = getMascotSvgHtml('side', 56, sideMascotState);
   const sideMascotSfx = getMascotSfxJs();
-
-  const modelsHtml =
-    models.length > 0
-      ? models
-          .slice(0, 4)
-          .map((m, idx) => {
-            const share = totalTokens > 0 ? Math.round((m.tokens.totalTokens / totalTokens) * 100) : 0;
-            const color = idx === 0 ? '#14191A' : idx === 1 ? '#485452' : '#768481';
-            return `<div class="model-row">
-              <div class="model-meta">
-                <span class="model-name">${m.model}</span>
-                <span class="model-stat-num mono">${formatCompactNumber(m.tokens.totalTokens)} (${share}%)</span>
-              </div>
-              <div class="model-bar-wrap">
-                <div class="model-bar-fill" style="width: ${share}%; background: ${color};"></div>
-              </div>
-            </div>`;
-          })
-          .join('')
-      : `<div style="font-size:10px; color:#6B7678; padding:4px 0;">No model tokens logged yet.</div>`;
 
   return `<!DOCTYPE html>
 <html lang="en">
@@ -359,37 +279,11 @@ export function getSidebarHtml(snapshot?: TrackerSnapshot | null): string {
   <title>Antigravity Presence</title>
   <style>
     ${getSidebarThemeCss()}
-    ${sideMascotCss}
+    ${getMascotCss()}
   </style>
 </head>
 <body>
-  ${getSidebarHeroHtml('Live Synced')}
-
-  <div class="side-panel-view active" id="side-view-overview">
-    ${getSidebarTimelineAndTokensHtml({
-      timeFormatted,
-      lifetimeHoursFormatted,
-      last24hHoursFormatted,
-      totalTokensFormatted: formatNumber(totalTokens),
-      sessionTokensCompact: formatCompactNumber(sessionTokens),
-      cacheRatio,
-      cacheBarRatio,
-      inRatio,
-      outRatio,
-      cacheCompact: formatCompactNumber(cacheTokens),
-      inCompact: formatCompactNumber(inTokens),
-      outCompact: formatCompactNumber(outTokens),
-    })}
-    ${getSidebarProfileAndTabsHtml({
-      sideMascotSvg,
-      sideMascotState,
-      isAgentActive,
-      activeAgentModel: activeAgent?.model ?? 'AI Agent',
-      activeAgentTool: activeAgent?.activeTool ?? '',
-      activeAgentsCount: activeAgents.length,
-      modelsHtml,
-      modelsCount: models.length,
-    })}
+  ${renderSidebarShellHtml(effective as TrackerSnapshot, null, { isMcpApp: false, mascotSvg: sideMascotSvg })}
 
   <script>
     ${sideMascotSfx}
@@ -647,20 +541,37 @@ export function getSidebarHtml(snapshot?: TrackerSnapshot | null): string {
 
       const skList = document.getElementById('sideSkillList');
       const skCount = document.getElementById('sideSkillCount');
+      const shares = snap.skillTokenShares || [];
       const skills = snap.skillStats || [];
-      if (skCount) skCount.innerText = skills.length + ' SKILLS';
-      if (skList && skills.length > 0) {
-        const maxSk = Math.max(1, skills[0].tokens.totalTokens);
-        skList.innerHTML = skills.slice(0, 5).map(function(sk) {
-          const pct = Math.round((sk.tokens.totalTokens / maxSk) * 100);
-          return '<div class="model-row">' +
-            '<div class="model-meta">' +
-            '<span class="model-name">' + sk.skillName + '</span>' +
-            '<span class="model-stat-num mono">' + formatCompactJs(sk.tokens.totalTokens) + ' (' + sk.invocationCount + 'x)</span>' +
-            '</div>' +
-            '<div class="model-bar-wrap"><div class="model-bar-fill" style="width:' + pct + '%; background:#14191A;"></div></div>' +
-            '</div>';
-        }).join('');
+      if (shares.length > 0) {
+        if (skCount) skCount.innerText = shares.length + ' SKILLS';
+        if (skList) {
+          skList.innerHTML = shares.slice(0, 6).map(function(s) {
+            const pct = Math.max(0, Math.min(100, Math.round(s.percentageOfTotal || 0)));
+            return '<div class="model-row">' +
+              '<div class="model-meta">' +
+              '<span class="model-name">' + s.skillName + '</span>' +
+              '<span class="model-stat-num mono">' + formatCompactJs(s.tokens.totalTokens) + ' (' + pct + '%)</span>' +
+              '</div>' +
+              '<div class="model-bar-wrap"><div class="model-bar-fill" style="width:' + pct + '%; background:#0F1211;"></div></div>' +
+              '</div>';
+          }).join('');
+        }
+      } else {
+        if (skCount) skCount.innerText = skills.length + ' SKILLS';
+        if (skList && skills.length > 0) {
+          const denom = Math.max(1, (tokens && tokens.totalTokens > 0) ? tokens.totalTokens : skills.reduce(function(acc, x) { return acc + (x.tokens ? x.tokens.totalTokens : 0); }, 0));
+          skList.innerHTML = skills.slice(0, 6).map(function(sk) {
+            const pct = Math.max(0, Math.min(100, Math.round((sk.tokens.totalTokens / denom) * 100)));
+            return '<div class="model-row">' +
+              '<div class="model-meta">' +
+              '<span class="model-name">' + sk.skillName + '</span>' +
+              '<span class="model-stat-num mono">' + formatCompactJs(sk.tokens.totalTokens) + ' (' + pct + '%)</span>' +
+              '</div>' +
+              '<div class="model-bar-wrap"><div class="model-bar-fill" style="width:' + pct + '%; background:#0F1211;"></div></div>' +
+              '</div>';
+          }).join('');
+        }
       }
       if (snap.companion) {
         syncSideCompanionUi(snap.companion);
@@ -733,6 +644,26 @@ export function getSidebarHtml(snapshot?: TrackerSnapshot | null): string {
       }
     }
 
+    function updateHealthPill(status) {
+      const pill = document.getElementById('sideHealthPill');
+      const txt = document.getElementById('sideHealthText');
+      const s = status === 'ok' || status === 'degraded' || status === 'down' ? status : 'down';
+      if (pill) pill.setAttribute('data-health', s);
+      if (txt) txt.innerText = s === 'ok' ? 'SYS OK' : (s === 'degraded' ? 'DEGRADED' : 'OFFLINE');
+    }
+
+    async function pollHealth() {
+      try {
+        const res = await fetch('http://127.0.0.1:41177/api/health');
+        if (res.ok) {
+          const h = await res.json();
+          if (h && h.status) updateHealthPill(h.status);
+          return;
+        }
+      } catch {}
+      updateHealthPill(hasReceivedUpdate ? 'degraded' : 'down');
+    }
+
     // Connect to live SSE stream from local dashboard server
     function initSSE() {
       try {
@@ -750,6 +681,7 @@ export function getSidebarHtml(snapshot?: TrackerSnapshot | null): string {
           if (badge && !hasReceivedUpdate) {
             badge.innerText = 'Connecting...';
           }
+          updateHealthPill('down');
           try { es.close(); } catch {}
           setTimeout(initSSE, 4000);
         };
@@ -759,6 +691,8 @@ export function getSidebarHtml(snapshot?: TrackerSnapshot | null): string {
     }
 
     initSSE();
+    pollHealth();
+    setInterval(pollHealth, 10000);
 
     // Listen for extension host messages
     window.addEventListener('message', function(event) {

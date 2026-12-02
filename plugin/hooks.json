@@ -1,0 +1,50 @@
+{
+  "antigravity-presence": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "node \"${PLUGIN_DIR}/dist/hook-forwarder.cjs\""
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${PLUGIN_DIR}/dist/hook-forwarder.cjs\""
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${PLUGIN_DIR}/dist/hook-forwarder.cjs\""
+          }
+        ]
+      }
+    ],
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "node \"${PLUGIN_DIR}/dist/hook-forwarder.cjs\""
+      }
+    ],
+    "PostInvocation": [
+      {
+        "type": "command",
+        "command": "node \"${PLUGIN_DIR}/dist/hook-forwarder.cjs\""
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "node \"${PLUGIN_DIR}/dist/hook-forwarder.cjs\""
+      }
+    ]
+  }
+}

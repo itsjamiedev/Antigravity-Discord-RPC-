@@ -140,5 +140,9 @@
     "typescript": "^5.7.3",
     "vitest": "^3.0.6",
     "zod": "^3.24.2"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/ext-apps": "^2.0.4",
+    "@modelcontextprotocol/sdk": "^1.32.2"
   }
 }

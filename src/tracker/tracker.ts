@@ -19,12 +19,15 @@ import type {
   HookEventType,
   ModelStats,
   Session,
+  SkillTokenShare,
+  SkillUsageStat,
   TokenDataSource,
   TokenUsageRecord,
   TrackerSnapshot,
   WhitelistedHookPayload,
 } from '../shared/types.js';
 import { openTrackerDatabase } from './database.js';
+import { computeSkillTokenShares } from './token-store.js';
 import {
   getDefaultAppDataDirs,
   readConversationSummaryMetadata,
@@ -141,6 +144,7 @@ export class CentralTracker {
   private readonly sessionStartedAt: string;
   private lastActivityAt: string;
   private readonly listeners = new Set<TrackerListener>();
+  private readonly skillStatsMap = new Map<string, SkillUsageStat>();
   private paused = false;
 
   constructor(options: CentralTrackerOptions = {}) {
@@ -157,6 +161,67 @@ export class CentralTracker {
 
   public setPaused(paused: boolean): void {
     this.paused = paused;
+    this.notifyListeners();
+  }
+
+  public recordSkillUsage(
+    skillName: string,
+    tokens: TokenUsageRecord,
+    invocations: number = 1,
+    lastUsedAt: string = new Date(this.nowFn()).toISOString()
+  ): void {
+    const cleanName = skillName.trim();
+    if (!cleanName) return;
+
+    const existing = this.skillStatsMap.get(cleanName);
+    if (existing) {
+      existing.invocationCount += Math.max(0, invocations);
+      existing.tokens.inputTokens += Math.max(0, tokens.inputTokens);
+      existing.tokens.cacheReadTokens += Math.max(0, tokens.cacheReadTokens);
+      existing.tokens.outputTokens += Math.max(0, tokens.outputTokens);
+      existing.tokens.totalTokens =
+        existing.tokens.inputTokens +
+        existing.tokens.cacheReadTokens +
+        existing.tokens.outputTokens;
+      if (lastUsedAt > existing.lastUsedAt) {
+        existing.lastUsedAt = lastUsedAt;
+      }
+      if (existing.tokens.totalTokens > 0) {
+        existing.tokens.source = 'transcript_exact';
+      }
+    } else {
+      const inputTokens = Math.max(0, tokens.inputTokens);
+      const cacheReadTokens = Math.max(0, tokens.cacheReadTokens);
+      const outputTokens = Math.max(0, tokens.outputTokens);
+      const totalTokens = inputTokens + cacheReadTokens + outputTokens;
+      this.skillStatsMap.set(cleanName, {
+        skillName: cleanName,
+        invocationCount: Math.max(0, invocations),
+        lastUsedAt,
+        tokens: {
+          inputTokens,
+          cacheReadTokens,
+          outputTokens,
+          totalTokens,
+          estimated: Boolean(tokens.estimated),
+          source: totalTokens > 0 ? 'transcript_exact' : 'unavailable',
+        },
+      });
+    }
+    this.notifyListeners();
+  }
+
+  public setSkillStats(skills: readonly SkillUsageStat[]): void {
+    this.skillStatsMap.clear();
+    for (const s of skills) {
+      if (!s.skillName) continue;
+      this.skillStatsMap.set(s.skillName, {
+        skillName: s.skillName,
+        invocationCount: Math.max(0, s.invocationCount),
+        lastUsedAt: s.lastUsedAt,
+        tokens: { ...s.tokens },
+      });
+    }
     this.notifyListeners();
   }
 
@@ -806,6 +871,11 @@ export class CentralTracker {
       ),
     };
 
+    const skillStats: SkillUsageStat[] = Array.from(this.skillStatsMap.values())
+      .map((s) => ({ ...s, tokens: { ...s.tokens } }))
+      .sort((a, b) => b.tokens.totalTokens - a.tokens.totalTokens);
+    const skillTokenShares: SkillTokenShare[] = computeSkillTokenShares(skillStats);
+
     return {
       session,
       agents,
@@ -813,6 +883,8 @@ export class CentralTracker {
       conversations,
       modelStats,
       dailyUsage,
+      skillStats,
+      skillTokenShares,
     };
   }
 

@@ -13,11 +13,15 @@ import path from 'node:path';
 import { z } from 'zod';
 import { getDefaultSpoolPath } from '../forwarder/transport.js';
 import { assertStrictlyWhitelisted } from '../forwarder/whitelist.js';
+import { sanitizeCrashReport } from './health.js';
 import {
   DEFAULT_DAEMON_HOST,
   DEFAULT_DAEMON_PORT,
   HOOK_EVENTS,
+  type CrashReport,
+  type HealthStatus,
   type ManualEditorState,
+  type McpAppAction,
   type WhitelistedHookPayload,
 } from '../shared/types.js';
 
@@ -49,8 +53,34 @@ export const ManualEditorPayloadSchema = z
   })
   .strict();
 
+export const CrashReportSchema = z
+  .object({
+    source: z.enum(['hook-forwarder', 'mcp-server', 'daemon', 'extension', 'mcp-app']),
+    errorName: z.string().min(1).max(128),
+    errorCode: z.string().max(64).nullable().optional(),
+    message: z.string().min(1).max(2000),
+    event: z.enum(HOOK_EVENTS).nullable().optional(),
+    timestamp: z.string().min(1).max(64),
+    platform: z.string().max(64).optional(),
+    nodeVersion: z.string().max(64).optional(),
+  })
+  .strict();
+
+export const McpAppActionSchema = z
+  .object({
+    action: z.enum(['pause_session', 'resume_session', 'reconnect_rpc']),
+    requestedAt: z.string().max(64).optional(),
+  })
+  .strict();
+
 export type IngestHandler = (payload: WhitelistedHookPayload) => void | Promise<void>;
 export type EditorHandler = (state: ManualEditorState) => void | Promise<void>;
+export type HealthHandler = () => HealthStatus | Promise<HealthStatus>;
+export type CrashHandler = (report: CrashReport) => void | Promise<void>;
+export type ActionResult = { ok: boolean; message?: string };
+export type ActionHandler = (
+  action: McpAppAction
+) => void | ActionResult | Promise<void | ActionResult>;
 
 export interface IngestServerOptions {
   host?: string;
@@ -58,6 +88,9 @@ export interface IngestServerOptions {
   spoolPath?: string;
   onEvent: IngestHandler;
   onEditorState?: EditorHandler;
+  onHealth?: HealthHandler;
+  onCrash?: CrashHandler;
+  onAction?: ActionHandler;
 }
 
 /**
@@ -109,6 +142,43 @@ export async function drainSpoolFile(
   return count;
 }
 
+function sendJson(res: http.ServerResponse, statusCode: number, body: unknown): void {
+  res.writeHead(statusCode, { 'Content-Type': 'application/json' });
+  res.end(JSON.stringify(body));
+}
+
+function readJsonBody(
+  req: http.IncomingMessage,
+  res: http.ServerResponse,
+  maxBytes: number,
+  onParsed: (raw: unknown) => void | Promise<void>
+): void {
+  let body = '';
+  let aborted = false;
+
+  req.setEncoding('utf8');
+  req.on('data', (chunk: string) => {
+    body += chunk;
+    if (body.length > maxBytes) {
+      aborted = true;
+      sendJson(res, 413, { error: 'Payload too large' });
+      req.destroy();
+    }
+  });
+
+  req.on('end', () => {
+    if (aborted) return;
+    void (async () => {
+      try {
+        const raw: unknown = JSON.parse(body);
+        await onParsed(raw);
+      } catch {
+        sendJson(res, 400, { error: 'Invalid JSON' });
+      }
+    })();
+  });
+}
+
 export class IngestServer {
   private server: http.Server | null = null;
   private readonly host: string;
@@ -116,13 +186,23 @@ export class IngestServer {
   private readonly spoolPath: string;
   private readonly onEvent: IngestHandler;
   private readonly onEditorState?: EditorHandler;
+  private readonly onHealth?: HealthHandler;
+  private readonly onCrash?: CrashHandler;
+  private readonly onAction?: ActionHandler;
 
   constructor(options: IngestServerOptions) {
-    this.host = options.host ?? DEFAULT_DAEMON_HOST;
+    const requestedHost = options.host ?? DEFAULT_DAEMON_HOST;
+    if (requestedHost !== '127.0.0.1' && requestedHost !== 'localhost' && requestedHost !== '::1') {
+      throw new Error(`IngestServer only permits loopback binding, got: ${requestedHost}`);
+    }
+    this.host = requestedHost;
     this.port = options.port ?? DEFAULT_DAEMON_PORT;
     this.spoolPath = options.spoolPath ?? getDefaultSpoolPath();
     this.onEvent = options.onEvent;
     this.onEditorState = options.onEditorState;
+    this.onHealth = options.onHealth;
+    this.onCrash = options.onCrash;
+    this.onAction = options.onAction;
   }
 
   public async start(): Promise<number> {
@@ -131,110 +211,131 @@ export class IngestServer {
     return new Promise<number>((resolve, reject) => {
       const srv = http.createServer((req, res) => {
         if (req.method === 'GET' && req.url === '/api/health') {
-          res.writeHead(200, { 'Content-Type': 'application/json' });
-          res.end(JSON.stringify({ status: 'ok' }));
+          void (async () => {
+            try {
+              if (this.onHealth) {
+                const health = await this.onHealth();
+                sendJson(res, 200, health);
+                return;
+              }
+              const defaultHealth: HealthStatus = {
+                status: 'ok',
+                daemon: {
+                  running: true,
+                  pid: process.pid,
+                  uptimeSeconds: Math.floor(process.uptime()),
+                  port: this.port,
+                  version: '2.3.1',
+                },
+                discord: {
+                  connected: false,
+                  state: 'unknown',
+                  lastError: null,
+                },
+                storage: {
+                  sqliteOk: true,
+                  tokenStoreOk: true,
+                  spooledEvents: 0,
+                },
+                recentCrashCount: 0,
+                checkedAt: new Date().toISOString(),
+              };
+              sendJson(res, 200, defaultHealth);
+            } catch {
+              sendJson(res, 500, { status: 'down', error: 'Health check failed' });
+            }
+          })();
           return;
         }
 
         if (req.method === 'POST' && req.url === '/api/ingest') {
-          let body = '';
-          let aborted = false;
-
-          req.setEncoding('utf8');
-          req.on('data', (chunk: string) => {
-            body += chunk;
-            if (body.length > 16384) {
-              aborted = true;
-              res.writeHead(413, { 'Content-Type': 'application/json' });
-              res.end(JSON.stringify({ error: 'Payload too large' }));
-              req.destroy();
+          readJsonBody(req, res, 16384, async (raw) => {
+            if (!assertStrictlyWhitelisted(raw)) {
+              sendJson(res, 400, { error: 'Non-whitelisted fields rejected' });
+              return;
             }
-          });
+            const parsed = WhitelistedPayloadSchema.safeParse(raw);
+            if (!parsed.success) {
+              sendJson(res, 400, { error: 'Schema validation failed' });
+              return;
+            }
 
-          req.on('end', () => {
-            if (aborted) return;
-            void (async () => {
-              try {
-                const raw: unknown = JSON.parse(body);
-                if (!assertStrictlyWhitelisted(raw)) {
-                  res.writeHead(400, { 'Content-Type': 'application/json' });
-                  res.end(JSON.stringify({ error: 'Non-whitelisted fields rejected' }));
-                  return;
-                }
-                const parsed = WhitelistedPayloadSchema.safeParse(raw);
-                if (!parsed.success) {
-                  res.writeHead(400, { 'Content-Type': 'application/json' });
-                  res.end(JSON.stringify({ error: 'Schema validation failed' }));
-                  return;
-                }
-
-                await this.onEvent(parsed.data);
-                res.writeHead(200, { 'Content-Type': 'application/json' });
-                res.end(JSON.stringify({ accepted: true }));
-              } catch {
-                res.writeHead(400, { 'Content-Type': 'application/json' });
-                res.end(JSON.stringify({ error: 'Invalid JSON' }));
-              }
-            })();
+            await this.onEvent(parsed.data);
+            sendJson(res, 200, { accepted: true });
           });
           return;
         }
 
         if (req.method === 'POST' && req.url === '/api/editor') {
-          let body = '';
-          let aborted = false;
-
-          req.setEncoding('utf8');
-          req.on('data', (chunk: string) => {
-            body += chunk;
-            if (body.length > 8192) {
-              aborted = true;
-              res.writeHead(413, { 'Content-Type': 'application/json' });
-              res.end(JSON.stringify({ error: 'Payload too large' }));
-              req.destroy();
+          readJsonBody(req, res, 8192, async (raw) => {
+            const parsed = ManualEditorPayloadSchema.safeParse(raw);
+            if (!parsed.success) {
+              sendJson(res, 400, { error: 'Invalid editor payload' });
+              return;
             }
-          });
 
-          req.on('end', () => {
-            if (aborted) return;
-            void (async () => {
-              try {
-                const raw: unknown = JSON.parse(body);
-                const parsed = ManualEditorPayloadSchema.safeParse(raw);
-                if (!parsed.success) {
-                  res.writeHead(400, { 'Content-Type': 'application/json' });
-                  res.end(JSON.stringify({ error: 'Invalid editor payload' }));
-                  return;
-                }
+            // Strip any directory paths, strictly allow basename only
+            const cleanFileName = path.basename(parsed.data.fileName);
+            const state: ManualEditorState = {
+              fileName: cleanFileName,
+              language: parsed.data.language,
+              currentLine: parsed.data.currentLine,
+              totalLines: parsed.data.totalLines,
+              workspaceName: parsed.data.workspaceName ?? null,
+              updatedAt: parsed.data.updatedAt ?? new Date().toISOString(),
+            };
 
-                // Strip any directory paths, strictly allow basename only
-                const cleanFileName = path.basename(parsed.data.fileName);
-                const state: ManualEditorState = {
-                  fileName: cleanFileName,
-                  language: parsed.data.language,
-                  currentLine: parsed.data.currentLine,
-                  totalLines: parsed.data.totalLines,
-                  workspaceName: parsed.data.workspaceName ?? null,
-                  updatedAt: parsed.data.updatedAt ?? new Date().toISOString(),
-                };
+            if (this.onEditorState) {
+              await this.onEditorState(state);
+            }
 
-                if (this.onEditorState) {
-                  await this.onEditorState(state);
-                }
-
-                res.writeHead(200, { 'Content-Type': 'application/json' });
-                res.end(JSON.stringify({ accepted: true }));
-              } catch {
-                res.writeHead(400, { 'Content-Type': 'application/json' });
-                res.end(JSON.stringify({ error: 'Invalid JSON' }));
-              }
-            })();
+            sendJson(res, 200, { accepted: true });
           });
           return;
         }
 
-        res.writeHead(404, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ error: 'Not found' }));
+        if (req.method === 'POST' && req.url === '/api/crash') {
+          readJsonBody(req, res, 16384, async (raw) => {
+            const parsed = CrashReportSchema.safeParse(raw);
+            if (!parsed.success) {
+              sendJson(res, 400, { error: 'Invalid crash report payload' });
+              return;
+            }
+
+            if (this.onCrash) {
+              await this.onCrash(sanitizeCrashReport(parsed.data));
+            }
+
+            sendJson(res, 200, { accepted: true });
+          });
+          return;
+        }
+
+        if (req.method === 'POST' && req.url === '/api/action') {
+          readJsonBody(req, res, 4096, async (raw) => {
+            const parsed = McpAppActionSchema.safeParse(raw);
+            if (!parsed.success) {
+              sendJson(res, 400, { error: 'Invalid action payload' });
+              return;
+            }
+
+            let actionResult: ActionResult = { ok: true };
+            if (this.onAction) {
+              const maybeResult = await this.onAction(parsed.data);
+              if (maybeResult && typeof maybeResult === 'object') {
+                actionResult = maybeResult;
+              }
+            }
+
+            sendJson(res, 200, {
+              ...actionResult,
+              action: parsed.data.action,
+            });
+          });
+          return;
+        }
+
+        sendJson(res, 404, { error: 'Not found' });
       });
 
       srv.on('error', (err) => {

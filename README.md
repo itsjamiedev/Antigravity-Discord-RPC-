@@ -12,6 +12,7 @@
   <a href="#key-features">Key Features</a> •
   <a href="#how-it-works-architecture-infographics">How It Works (Infographics)</a> •
   <a href="#installation--setup">Installation</a> •
+  <a href="#antigravity-20-plugin">Antigravity 2.0 Plugin</a> •
   <a href="#dual-mode-presence">Dual-Mode Presence</a> •
   <a href="#local-dashboard">Local Dashboard</a> •
   <a href="#privacy--security">Privacy & Security</a> •
@@ -204,6 +205,16 @@ npm run build
 # Package the extension
 npm run package
 ```
+
+---
+
+## Antigravity 2.0 Plugin
+
+Antigravity Presence also ships as a native **Antigravity 2.0 Plugin** (`plugin/`), bundling lifecycle hooks, an MCP server, an interactive MCP App sidebar, and agent skills/rules:
+
+- **Lifecycle Hooks (`plugin/hooks.json`)**: Forwards `SessionStart`, `PreToolUse`, `PostToolUse`, `PreInvocation`, `PostInvocation`, and `Stop` events via `hook-forwarder` through a strict **10-field privacy whitelist** to `127.0.0.1:41177`.
+- **MCP Server & Interactive Sidebar (`plugin/mcp_config.json`)**: Exposes local `stdio` tools—`open_presence_panel` (renders `ui://antigravity-presence/sidebar.html`), `get_telemetry`, `get_skill_tokens` (per-skill token & percentage breakdown), `get_context_fullness`, `get_health`, and `report_crash`.
+- **Skills & Privacy Rules**: Includes `plugin/skills/antigravity-presence/SKILL.md` for agent observability workflows and `plugin/rules/AGENTS.md` enforcing the 10-field whitelist, sanitized local crash logs (`~/.gemini/antigravity/crash-reports.jsonl`), and `127.0.0.1`-only binding.
 
 ---
 

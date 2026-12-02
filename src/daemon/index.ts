@@ -19,6 +19,27 @@ import { PresenceManager } from '../discord/presence-manager.js';
 import { PureTracker } from '../tracker/pure-tracker.js';
 import { AgentWatcher, type AgentWatcherState } from '../extension/agent-watcher.js';
 import type { CentralTracker } from '../tracker/tracker.js';
+import type { CrashReport, HealthStatus } from '../shared/types.js';
+import { CrashReporter, HealthMonitor, type CrashReportInput } from './health.js';
+
+export interface DaemonHealthCallbacks {
+  getHealth: () => HealthStatus;
+  reportCrash: (input: CrashReportInput) => CrashReport;
+  recordForwarderLatency: (latencyMs: number) => void;
+  setActiveIdeClients: (count: number) => void;
+}
+
+export function createDaemonHealthCallbacks(
+  healthMonitor: HealthMonitor,
+  crashReporter: CrashReporter
+): DaemonHealthCallbacks {
+  return {
+    getHealth: () => healthMonitor.getHealthStatus(),
+    reportCrash: (input: CrashReportInput) => crashReporter.report(input),
+    recordForwarderLatency: (latencyMs: number) => healthMonitor.recordForwarderLatency(latencyMs),
+    setActiveIdeClients: (count: number) => healthMonitor.setActiveIdeClients(count),
+  };
+}
 
 export function isAntigravityRunning(): Promise<boolean> {
   return new Promise((resolve) => {
@@ -36,6 +57,33 @@ export function isAntigravityRunning(): Promise<boolean> {
 }
 
 async function bootstrap(): Promise<void> {
+  const crashReporter = new CrashReporter();
+
+  const registerGlobalCrashHandlers = (): void => {
+    process.on('uncaughtException', (err: Error) => {
+      const sanitized = crashReporter.report({
+        source: 'daemon',
+        error: err,
+      });
+      console.error(
+        `[Antigravity Presence] Uncaught exception (${sanitized.errorName}): ${sanitized.message}`
+      );
+      process.exit(1);
+    });
+
+    process.on('unhandledRejection', (reason: unknown) => {
+      const sanitized = crashReporter.report({
+        source: 'daemon',
+        error: reason,
+      });
+      console.error(
+        `[Antigravity Presence] Unhandled rejection (${sanitized.errorName}): ${sanitized.message}`
+      );
+    });
+  };
+
+  registerGlobalCrashHandlers();
+
   const configManager = new ConfigManager();
   const settings = configManager.getSettings();
 
@@ -47,6 +95,14 @@ async function bootstrap(): Promise<void> {
   const discordClient = new DiscordIpcClient({
     clientId: settings.discordClientId,
   });
+
+  const healthMonitor = new HealthMonitor({
+    port: 41177,
+    discordClient,
+    crashReporter,
+  });
+
+  const healthCallbacks = createDaemonHealthCallbacks(healthMonitor, crashReporter);
 
   const presenceManager = new PresenceManager(discordClient, configManager);
 
@@ -60,14 +116,24 @@ async function bootstrap(): Promise<void> {
 
   try {
     const boundPort = await server.start();
+    healthMonitor.setPort(boundPort);
+    healthMonitor.setRunning(true);
     console.log(`[Antigravity Presence] Local Dashboard active at: http://127.0.0.1:${boundPort}`);
   } catch (err) {
+    crashReporter.report({
+      source: 'daemon',
+      error: err,
+    });
     console.warn('[Antigravity Presence] Port 41177 already occupied (likely an active IDE window). Daemon running in companion mode.');
   }
+
+  // Keep healthCallbacks referenced for ingest-server integration
+  void healthCallbacks;
 
   // Connect to Discord IPC if rich presence is not disabled
   if (!settings.disableRichPresence) {
     discordClient.onStateChange((state) => {
+      healthMonitor.setDiscordState(state);
       console.log(`[Antigravity Presence] Discord IPC state: ${state}`);
     });
     discordClient.connect();
@@ -118,6 +184,7 @@ async function bootstrap(): Promise<void> {
 
   const shutdown = async (signal: string): Promise<void> => {
     console.log(`\n[Antigravity Presence] Shutting down (${signal})...`);
+    healthMonitor.setRunning(false);
     clearInterval(processWatcherInterval);
     agentWatcher.stop();
     discordClient.clearActivity();
