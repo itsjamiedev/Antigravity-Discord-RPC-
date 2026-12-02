@@ -3,7 +3,7 @@
     "antigravity-presence": {
       "command": "node",
       "args": [
-        "${PLUGIN_DIR}/dist/mcp-server.cjs"
+        "dist/mcp-server.cjs"
       ]
     }
   }

@@ -44,12 +44,17 @@ export function createDaemonHealthCallbacks(
 export function isAntigravityRunning(): Promise<boolean> {
   return new Promise((resolve) => {
     if (process.platform === 'win32') {
-      cp.execFile('tasklist', ['/FI', 'IMAGENAME eq Antigravity*', '/FO', 'CSV', '/NH'], (err, stdout) => {
-        if (err || !stdout) return resolve(false);
-        resolve(/Antigravity/i.test(stdout));
-      });
+      cp.execFile(
+        'tasklist',
+        ['/FI', 'IMAGENAME eq Antigravity*', '/FO', 'CSV', '/NH'],
+        { windowsHide: true, timeout: 2500 },
+        (err, stdout) => {
+          if (err || !stdout) return resolve(false);
+          resolve(/Antigravity/i.test(stdout));
+        }
+      );
     } else {
-      cp.execFile('pgrep', ['-i', 'antigravity'], (err, stdout) => {
+      cp.execFile('pgrep', ['-i', 'antigravity'], { windowsHide: true, timeout: 2500 }, (err, stdout) => {
         resolve(!err && !!stdout && stdout.trim().length > 0);
       });
     }
